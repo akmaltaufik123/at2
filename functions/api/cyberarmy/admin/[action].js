@@ -12,6 +12,27 @@ export async function onRequest({request,env,params}){
  if(!/^[0-9a-f-]{36}$/.test(user.id))return reply({error:'unauthorized'},401);
  const allow=await fetch(base+'/rest/v1/cyberarmy_admins?select=user_id&active=eq.true&user_id=eq.'+user.id,{headers});
  if(!allow.ok||!(await allow.json()).length)return reply({error:'forbidden'},403);
+ if(params.action==='sessions'&&request.method==='GET'){
+ const result=await fetch(base+'/rest/v1/cyberarmy_sessions?batch_id=eq.aip-001&order=starts_at.asc',{headers});
+ return result.ok?reply(await result.json()):reply({error:'query_failed'},502);
+ }
+ if(params.action==='sessions'&&request.method==='POST'){
+ if(request.headers.get('Origin')!==new URL(request.url).origin)return reply({error:'origin_denied'},403);
+ if(!request.headers.get('Content-Type')?.startsWith('application/json'))return reply({error:'invalid_content_type'},415);
+ const reader=request.body?.getReader();if(!reader)return reply({error:'invalid_body'},400);
+ let size=0;const chunks=[];while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>8192){await reader.cancel();return reply({error:'body_too_large'},413)}chunks.push(value)}
+ const b=JSON.parse(await new Blob(chunks).text());
+ if(b.id!==undefined&&(typeof b.id!=='string'||! /^[0-9a-f-]{36}$/.test(b.id)))return reply({error:'invalid_id'},400);
+ if(!['google_meet','zoom','teams'].includes(b.platform)||typeof b.meeting_url!=='string'||b.meeting_url.length>2048||typeof b.published!=='boolean'||typeof b.closed!=='boolean')return reply({error:'invalid_input'},400);
+ const validDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(v)&&Number.isFinite(Date.parse(v));
+ if(!validDate(b.starts_at)||!validDate(b.release_at)||Date.parse(b.release_at)>Date.parse(b.starts_at)||(b.ends_at!==null&&(!validDate(b.ends_at)||Date.parse(b.ends_at)<=Date.parse(b.starts_at))))return reply({error:'invalid_schedule'},400);
+ const url=new URL(b.meeting_url),host=url.hostname;
+ if(url.protocol!=='https:'||url.username||url.password||url.port||!(b.platform==='google_meet'?host==='meet.google.com':b.platform==='zoom'?(host==='zoom.us'||host.endsWith('.zoom.us')):host==='teams.microsoft.com'))return reply({error:'invalid_url'},400);
+ const payload={batch_id:'aip-001',platform:b.platform,meeting_url:b.meeting_url,starts_at:b.starts_at,release_at:b.release_at,ends_at:b.ends_at,published:b.published,closed:b.closed};
+ const result=await fetch(base+'/rest/v1/cyberarmy_sessions'+(b.id?'?batch_id=eq.aip-001&id=eq.'+b.id:''),{method:b.id?'PATCH':'POST',headers:{...headers,'Content-Type':'application/json',Prefer:'return=representation'},body:JSON.stringify(payload)});
+ if(!result.ok)return reply({error:'save_failed'},409);
+ const saved=await result.json();return saved.length?reply(saved[0]):reply({error:'not_found'},404);
+ }
  if(params.action==='participants'&&request.method==='GET'){
  const url=new URL(request.url),offset=Number(url.searchParams.get('offset')||0);
  if(!Number.isSafeInteger(offset)||offset<0||offset>100000)return reply({error:'invalid_offset'},400);
