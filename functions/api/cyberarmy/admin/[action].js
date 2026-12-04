@@ -19,6 +19,18 @@ export async function onRequest({request,env,params}){
  const result=await fetch(base+'/rest/v1/cyberarmy_registrations?'+query,{headers});
  return result.ok?reply(await result.json()):reply({error:'query_failed'},502);
  }
+ if(params.action==='receipt'&&request.method==='GET'){
+ const id=new URL(request.url).searchParams.get('participant_id');
+ if(!id||!/^CA-AIP-[0-9]{3,}$/.test(id))return reply({error:'invalid_input'},400);
+ const lookup=await fetch(base+'/rest/v1/cyberarmy_registrations?select=cyberarmy_payments(receipt_path)&batch_id=eq.aip-001&participant_id=eq.'+id,{headers});
+ if(!lookup.ok)return reply({error:'query_failed'},502);
+ const rows=await lookup.json(),p=rows[0]?.cyberarmy_payments;
+ const path=(Array.isArray(p)?p[0]:p)?.receipt_path;
+ if(typeof path!=='string'||!path.startsWith(id+'/')||!/^CA-AIP-[0-9]{3,}\/[0-9a-f-]{36}\.(jpg|png|pdf)$/.test(path))return reply({error:'not_found'},404);
+ const file=await fetch(base+'/storage/v1/object/authenticated/cyberarmy-receipts/'+path,{headers});
+ if(!file.ok)return reply({error:'receipt_unavailable'},502);
+ return new Response(file.body,{headers:{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+id+'.'+path.split('.').pop()+'"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox"}});
+ }
  if(params.action==='review'&&request.method==='POST'){
  if(request.headers.get('Origin')!==new URL(request.url).origin)return reply({error:'origin_denied'},403);
  if(!request.headers.get('Content-Type')?.startsWith('application/json'))return reply({error:'invalid_content_type'},415);
