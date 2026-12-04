@@ -1,0 +1,34 @@
+const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+export async function onRequest({request,env,params}){
+ if(env.CATMS_ADMIN_ENABLED!=='true'||!env.CATMS_SUPABASE_URL||!env.CATMS_SERVICE_ROLE_KEY||!env.CATMS_PUBLISHABLE_KEY)return reply({error:'unavailable'},503);
+ const token=request.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9._-]{20,8192})$/)?.[1];
+ if(!token)return reply({error:'unauthorized'},401);
+ const base=env.CATMS_SUPABASE_URL;
+ const headers={apikey:env.CATMS_SERVICE_ROLE_KEY,Authorization:'Bearer '+env.CATMS_SERVICE_ROLE_KEY};
+ try{
+ const auth=await fetch(base+'/auth/v1/user',{headers:{apikey:env.CATMS_PUBLISHABLE_KEY,Authorization:'Bearer '+token}});
+ if(!auth.ok)return reply({error:'unauthorized'},401);
+ const user=await auth.json();
+ if(!/^[0-9a-f-]{36}$/.test(user.id))return reply({error:'unauthorized'},401);
+ const allow=await fetch(base+'/rest/v1/cyberarmy_admins?select=user_id&active=eq.true&user_id=eq.'+user.id,{headers});
+ if(!allow.ok||!(await allow.json()).length)return reply({error:'forbidden'},403);
+ if(params.action==='participants'&&request.method==='GET'){
+ const url=new URL(request.url),offset=Number(url.searchParams.get('offset')||0);
+ if(!Number.isSafeInteger(offset)||offset<0||offset>100000)return reply({error:'invalid_offset'},400);
+ const query='select=participant_id,full_name,email,phone,status,expires_at,cyberarmy_payments(bank_reference,payer_name,paid_on,amount_sen,verified_at,review_reason)&batch_id=eq.aip-001&order=id.asc&limit=100&offset='+offset;
+ const result=await fetch(base+'/rest/v1/cyberarmy_registrations?'+query,{headers});
+ return result.ok?reply(await result.json()):reply({error:'query_failed'},502);
+ }
+ if(params.action==='review'&&request.method==='POST'){
+ if(request.headers.get('Origin')!==new URL(request.url).origin)return reply({error:'origin_denied'},403);
+ if(!request.headers.get('Content-Type')?.startsWith('application/json'))return reply({error:'invalid_content_type'},415);
+ const reader=request.body?.getReader();if(!reader)return reply({error:'invalid_body'},400);
+ let size=0;const chunks=[];while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>4096){await reader.cancel();return reply({error:'body_too_large'},413)}chunks.push(value)}
+ const b=JSON.parse(await new Blob(chunks).text());
+ if(typeof b.participant_id!=='string'||!/^CA-AIP-[0-9]{3,}$/.test(b.participant_id)||!['confirmed','rejected'].includes(b.decision)||typeof b.reason!=='string'||b.reason.length>500)return reply({error:'invalid_input'},400);
+ const result=await fetch(base+'/rest/v1/rpc/cyberarmy_review_payment',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({p_actor:user.id,p_participant:b.participant_id,p_decision:b.decision,p_reason:b.reason,p_bank_checked:b.bank_checked===true})});
+ return result.ok?reply(await result.json()):reply({error:'review_failed'},409);
+ }
+ return reply({error:'not_found'},404);
+ }catch{return reply({error:'unavailable'},503)}
+}
