@@ -18,9 +18,9 @@ export async function onRequest({request,env,params}){
  const verdict=await check.json();if(!verdict.success||verdict.hostname!==new URL(request.url).hostname||verdict.action!=='catms_reserve')return reply({error:'challenge_failed'},403);
  token=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
  rpc='cyberarmy_reserve';args={p_batch:'aip-001',p_name:body.name,p_email:body.email,p_phone:body.phone,p_token_hash:await hash(token)};
- }else if(action==='status'){
+ }else if(action==='status'||action==='sessions'){
  if(typeof body.token!=='string'||!/^[a-f0-9]{64}$/.test(body.token))return reply({error:'invalid_token'},400);
- rpc='cyberarmy_status';args={p_token_hash:await hash(body.token)};
+ rpc=action==='sessions'?'cyberarmy_live_sessions':'cyberarmy_status';args={p_token_hash:await hash(body.token)};
  }else return reply({error:'not_found'},404);
  const result=await fetch(env.CATMS_SUPABASE_URL+'/rest/v1/rpc/'+rpc,{method:'POST',headers:{apikey:env.CATMS_SERVICE_ROLE_KEY,Authorization:'Bearer '+env.CATMS_SERVICE_ROLE_KEY,'Content-Type':'application/json'},body:JSON.stringify(args)});
  const data=await result.json();
